@@ -1,0 +1,1020 @@
+import sys
+import time
+import random
+import tkinter as tk
+from tkinter import messagebox
+
+# ==============================
+# 1. إعدادات الألوان (من GUI الأصلي)
+# ==============================
+COLOR1 = "#F4D9B5"  # ذهبي فاتح
+COLOR2 = "#EDC483"  # ذهبي متوسط
+COLOR3 = "#770523"  # بورجوندي داكن
+COLOR4 = "#53131E"  # بورجوندي أغمق
+COLOR5 = "#231919"  # أسود بمسحة بنية
+
+# ==============================
+# 2. بنية البيانات والثوابت (من engine_v2.py)
+# ==============================
+# قيم القطع
+PIECE_VALUES = {
+    'P': 100, 'N': 320, 'B': 330, 'R': 500, 'Q': 900, 'K': 20000,
+    'p': -100, 'n': -320, 'b': -330, 'r': -500, 'q': -900, 'k': -20000
+}
+
+# Piece-Square Tables (مُستوحاة من Sunfish و Stockfish Lite)
+PST = {
+    'P': [
+        [ 0,  0,  0,  0,  0,  0,  0,  0],
+        [50, 50, 50, 50, 50, 50, 50, 50],
+        [10, 10, 20, 30, 30, 20, 10, 10],
+        [ 5,  5, 10, 25, 25, 10,  5,  5],
+        [ 0,  0,  0, 20, 20,  0,  0,  0],
+        [ 5, -5,-10,  0,  0,-10, -5,  5],
+        [ 5, 10, 10,-20,-20, 10, 10,  5],
+        [ 0,  0,  0,  0,  0,  0,  0,  0]
+    ],
+    'N': [
+        [-50,-40,-30,-30,-30,-30,-40,-50],
+        [-40,-20,  0,  0,  0,  0,-20,-40],
+        [-30,  0, 10, 15, 15, 10,  0,-30],
+        [-30,  5, 15, 20, 20, 15,  5,-30],
+        [-30,  0, 15, 20, 20, 15,  0,-30],
+        [-30,  5, 10, 15, 15, 10,  5,-30],
+        [-40,-20,  0,  5,  5,  0,-20,-40],
+        [-50,-40,-30,-30,-30,-30,-40,-50]
+    ],
+    'B': [
+        [-20,-10,-10,-10,-10,-10,-10,-20],
+        [-10,  0,  0,  0,  0,  0,  0,-10],
+        [-10,  0,  5, 10, 10,  5,  0,-10],
+        [-10,  5,  5, 10, 10,  5,  5,-10],
+        [-10,  0, 10, 10, 10, 10,  0,-10],
+        [-10, 10, 10, 10, 10, 10, 10,-10],
+        [-10,  5,  0,  0,  0,  0,  5,-10],
+        [-20,-10,-10,-10,-10,-10,-10,-20]
+    ],
+    'R': [
+        [ 0,  0,  0,  0,  0,  0,  0,  0],
+        [ 5, 10, 10, 10, 10, 10, 10,  5],
+        [-5,  0,  0,  0,  0,  0,  0, -5],
+        [-5,  0,  0,  0,  0,  0,  0, -5],
+        [-5,  0,  0,  0,  0,  0,  0, -5],
+        [-5,  0,  0,  0,  0,  0,  0, -5],
+        [-5,  0,  0,  0,  0,  0,  0, -5],
+        [ 0,  0,  0,  5,  5,  0,  0,  0]
+    ],
+    'Q': [
+        [-20,-10,-10, -5, -5,-10,-10,-20],
+        [-10,  0,  0,  0,  0,  0,  0,-10],
+        [-10,  0,  5,  5,  5,  5,  0,-10],
+        [ -5,  0,  5,  5,  5,  5,  0, -5],
+        [  0,  0,  5,  5,  5,  5,  0, -5],
+        [-10,  5,  5,  5,  5,  5,  0,-10],
+        [-10,  0,  5,  0,  0,  0,  0,-10],
+        [-20,-10,-10, -5, -5,-10,-10,-20]
+    ],
+    'K': [
+        [-30,-40,-40,-50,-50,-40,-40,-30],
+        [-30,-40,-40,-50,-50,-40,-40,-30],
+        [-30,-40,-40,-50,-50,-40,-40,-30],
+        [-30,-40,-40,-50,-50,-40,-40,-30],
+        [-20,-30,-30,-40,-40,-30,-30,-20],
+        [-10,-20,-20,-20,-20,-20,-20,-10],
+        [ 20, 20,  0,  0,  0,  0, 20, 20],
+        [ 20, 30, 10,  0,  0, 10, 30, 20]
+    ]
+}
+
+# Zobrist Hashing
+random.seed(42)
+ZOBRIST_PIECES = [[[random.getrandbits(64) for _ in range(12)] for _ in range(8)] for _ in range(8)]
+ZOBRIST_TURN = random.getrandbits(64)
+ZOBRIST_CASTLE = [random.getrandbits(64) for _ in range(4)]
+ZOBRIST_EP = [random.getrandbits(64) if i < 8 else 0 for i in range(9)]
+PIECE_IDX = {'.': -1, 'P':0, 'N':1, 'B':2, 'R':3, 'Q':4, 'K':5,
+                    'p':6, 'n':7, 'b':8, 'r':9, 'q':10, 'k':11}
+
+# ==============================
+# 3. فئة حالة الشطرنج (من engine_v2.py)
+# ==============================
+class ChessState:
+    def __init__(self, board=None, turn='white', castling='KQkq', ep_square=None, halfmove=0, fullmove=1):
+        self.board = board or self.initial_board()
+        self.turn = turn
+        self.castling = castling
+        self.ep_square = ep_square
+        self.halfmove = halfmove
+        self.fullmove = fullmove
+        self.zobrist = self._compute_zobrist()
+    
+    def _compute_zobrist(self):
+        h = 0
+        for r in range(8):
+            for c in range(8):
+                p = self.board[r][c]
+                idx = PIECE_IDX[p]
+                if idx != -1:
+                    h ^= ZOBRIST_PIECES[r][c][idx]
+        if self.turn == 'black':
+            h ^= ZOBRIST_TURN
+        for i, ch in enumerate('KQkq'):
+            if ch in self.castling:
+                h ^= ZOBRIST_CASTLE[i]
+        if self.ep_square:
+            r, c = self.ep_square
+            h ^= ZOBRIST_EP[c]
+        return h
+    
+    def copy(self):
+        return ChessState(
+            [row[:] for row in self.board],
+            self.turn, self.castling, self.ep_square, self.halfmove, self.fullmove
+        )
+    
+    @staticmethod
+    def initial_board():
+        return [
+            ['r', 'n', 'b', 'q', 'k', 'b', 'n', 'r'],
+            ['p', 'p', 'p', 'p', 'p', 'p', 'p', 'p'],
+            ['.', '.', '.', '.', '.', '.', '.', '.'],
+            ['.', '.', '.', '.', '.', '.', '.', '.'],
+            ['.', '.', '.', '.', '.', '.', '.', '.'],
+            ['.', '.', '.', '.', '.', '.', '.', '.'],
+            ['P', 'P', 'P', 'P', 'P', 'P', 'P', 'P'],
+            ['R', 'N', 'B', 'Q', 'K', 'B', 'N', 'R']
+        ]
+
+# ==============================
+# 4. وظائف المساعدة (معدلة للعمل مع GUI)
+# ==============================
+def square_to_coord(s):
+    c = ord(s[0]) - ord('a')
+    r = 8 - int(s[1])
+    return r, c
+
+def coord_to_square(r, c):
+    return chr(ord('a') + c) + str(8 - r)
+
+# ==============================
+# 5. تحويل رموز القطع للعمل مع GUI
+# ==============================
+def convert_to_unicode_board(state):
+    """تحويل الرقعة من الترميز الإنجليزي إلى الرموز Unicode"""
+    piece_map = {
+        'P': '♙', 'R': '♖', 'N': '♘', 'B': '♗', 'Q': '♕', 'K': '♔',
+        'p': '♟', 'r': '♜', 'n': '♞', 'b': '♝', 'q': '♛', 'k': '♚',
+        '.': '.'
+    }
+    unicode_board = []
+    for row in state.board:
+        unicode_row = []
+        for piece in row:
+            unicode_row.append(piece_map[piece])
+        unicode_board.append(unicode_row)
+    return unicode_board
+
+def convert_from_unicode_board(unicode_board):
+    """تحويل الرقعة من الرموز Unicode إلى الترميز الإنجليزي"""
+    piece_map = {
+        '♙': 'P', '♖': 'R', '♘': 'N', '♗': 'B', '♕': 'Q', '♔': 'K',
+        '♟': 'p', '♜': 'r', '♞': 'n', '♝': 'b', '♛': 'q', '♚': 'k',
+        '.': '.'
+    }
+    board = []
+    for row in unicode_board:
+        board_row = []
+        for piece in row:
+            board_row.append(piece_map[piece])
+        board.append(board_row)
+    return board
+
+# ==============================
+# 6. حركات متقدمة (من engine_v2.py)
+# ==============================
+def get_king_position(board, color):
+    target = 'K' if color == 'white' else 'k'
+    for r in range(8):
+        for c in range(8):
+            if board[r][c] == target:
+                return (r, c)
+    return None
+
+def is_attacked(board, r, c, by_color):
+    opp_is_upper = (by_color == 'white')
+    # فحص الفارس
+    knight_offsets = [(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)]
+    for dr, dc in knight_offsets:
+        nr, nc = r+dr, c+dc
+        if 0 <= nr < 8 and 0 <= nc < 8:
+            p = board[nr][nc]
+            if p.lower() == 'n' and ((opp_is_upper and p.isupper()) or (not opp_is_upper and p.islower())):
+                return True
+    # فحص البيدق
+    dr_dir = -1 if by_color == 'white' else 1
+    for dc in (-1, 1):
+        nr, nc = r + dr_dir, c + dc
+        if 0 <= nr < 8 and 0 <= nc < 8:
+            p = board[nr][nc]
+            if p.lower() == 'p' and ((by_color == 'white' and p.isupper()) or (by_color == 'black' and p.islower())):
+                return True
+    # فحص الملك
+    for dr in (-1,0,1):
+        for dc in (-1,0,1):
+            if dr == 0 and dc == 0: continue
+            nr, nc = r+dr, c+dc
+            if 0 <= nr < 8 and 0 <= nc < 8:
+                p = board[nr][nc]
+                if p.lower() == 'k' and ((opp_is_upper and p.isupper()) or (not opp_is_upper and p.islower())):
+                    return True
+    # فحص القطع المنزلقة
+    directions = [
+        [(0,1),(1,0),(0,-1),(-1,0)],      # رخ
+        [(1,1),(1,-1),(-1,1),(-1,-1)],    # فيل
+        [(0,1),(1,0),(0,-1),(-1,0),(1,1),(1,-1),(-1,1),(-1,-1)]  # وزير
+    ]
+    for piece_type, dirs in zip(['r','b','q'], directions):
+        for dr, dc in dirs:
+            nr, nc = r + dr, c + dc
+            while 0 <= nr < 8 and 0 <= nc < 8:
+                p = board[nr][nc]
+                if p != '.':
+                    if p.lower() == piece_type and ((opp_is_upper and p.isupper()) or (not opp_is_upper and p.islower())):
+                        return True
+                    break
+                nr += dr
+                nc += dc
+    return False
+
+def in_check(board, color):
+    king_pos = get_king_position(board, color)
+    if not king_pos:
+        return False
+    attacker_color = 'black' if color == 'white' else 'white'
+    return is_attacked(board, king_pos[0], king_pos[1], attacker_color)
+
+def get_pawn_moves(board, r, c, is_white, state):
+    moves = []
+    dr = -1 if is_white else 1
+    # تقدم
+    if 0 <= r+dr < 8 and board[r+dr][c] == '.':
+        if (r+dr == 0 and is_white) or (r+dr == 7 and not is_white):
+            for promo in ['Q','R','B','N'] if is_white else ['q','r','b','n']:
+                moves.append(((r,c), (r+dr,c), promo))
+        else:
+            moves.append(((r,c), (r+dr,c), None))
+        if (r == 6 and is_white) or (r == 1 and not is_white):
+            if board[r+2*dr][c] == '.':
+                moves.append(((r,c), (r+2*dr,c), None))
+    # أكل
+    for dc in (-1, 1):
+        nr, nc = r+dr, c+dc
+        if 0 <= nr < 8 and 0 <= nc < 8:
+            target = board[nr][nc]
+            if target != '.' and ((is_white and target.islower()) or (not is_white and target.isupper())):
+                if (nr == 0 and is_white) or (nr == 7 and not is_white):
+                    for promo in ['Q','R','B','N'] if is_white else ['q','r','b','n']:
+                        moves.append(((r,c), (nr,nc), promo))
+                else:
+                    moves.append(((r,c), (nr,nc), None))
+    # En Passant
+    if state.ep_square:
+        ep_r, ep_c = state.ep_square
+        for dc in (-1, 1):
+            if (r+dr, c+dc) == (ep_r, ep_c):
+                moves.append(((r,c), (ep_r, ep_c), None))
+    return moves
+
+# ✅ التعديل المطلوب: دالة get_all_moves مُعدّلة لمنع أكل الملك
+def get_all_moves(state, player):
+    board = state.board
+    moves = []
+    # إضافة الحركات للقطع
+    for r in range(8):
+        for c in range(8):
+            piece = board[r][c]
+            if piece == '.': continue
+            is_white = piece.isupper()
+            if (player == 'white' and is_white) or (player == 'black' and not is_white):
+                if piece.lower() == 'p':
+                    moves.extend(get_pawn_moves(board, r, c, is_white, state))
+                elif piece.lower() == 'n':
+                    offsets = [(-2,-1),(-2,1),(-1,-2),(-1,2),(1,-2),(1,2),(2,-1),(2,1)]
+                    for dr, dc in offsets:
+                        nr, nc = r+dr, c+dc
+                        if 0 <= nr < 8 and 0 <= nc < 8:
+                            target = board[nr][nc]
+                            if target == '.' or ((is_white and target.islower()) or (not is_white and target.isupper())):
+                                moves.append(((r,c), (nr,nc), None))
+                elif piece.lower() == 'k':
+                    for dr in (-1,0,1):
+                        for dc in (-1,0,1):
+                            if dr == 0 and dc == 0: continue
+                            nr, nc = r+dr, c+dc
+                            if 0 <= nr < 8 and 0 <= nc < 8:
+                                target = board[nr][nc]
+                                if target == '.' or ((is_white and target.islower()) or (not is_white and target.isupper())):
+                                    moves.append(((r,c), (nr,nc), None))
+                elif piece.lower() in ['r', 'b', 'q']:
+                    dirs = []
+                    if piece.lower() == 'r': dirs = [(0,1),(1,0),(0,-1),(-1,0)]
+                    elif piece.lower() == 'b': dirs = [(1,1),(1,-1),(-1,1),(-1,-1)]
+                    elif piece.lower() == 'q': dirs = [(0,1),(1,0),(0,-1),(-1,0),(1,1),(1,-1),(-1,1),(-1,-1)]
+                    for dr, dc in dirs:
+                        nr, nc = r+dr, c+dc
+                        while 0 <= nr < 8 and 0 <= nc < 8:
+                            target = board[nr][nc]
+                            if target == '.':
+                                moves.append(((r,c), (nr,nc), None))
+                            elif (is_white and target.islower()) or (not is_white and target.isupper()):
+                                moves.append(((r,c), (nr,nc), None))
+                                break
+                            else:
+                                break
+                            nr += dr
+                            nc += dc
+    # التبييت
+    if player == 'white':
+        if 'K' in state.castling and board[7][4]=='K' and board[7][5]=='.' and board[7][6]=='.' and board[7][7]=='R':
+            if not in_check(board, 'white') and not is_attacked(board, 7,5, 'black') and not is_attacked(board, 7,6, 'black'):
+                moves.append(((7,4), (7,6), None))
+        if 'Q' in state.castling and board[7][4]=='K' and board[7][3]=='.' and board[7][2]=='.' and board[7][1]=='.' and board[7][0]=='R':
+            if not in_check(board, 'white') and not is_attacked(board, 7,3, 'black') and not is_attacked(board, 7,2, 'black'):
+                moves.append(((7,4), (7,2), None))
+    else:
+        if 'k' in state.castling and board[0][4]=='k' and board[0][5]=='.' and board[0][6]=='.' and board[0][7]=='r':
+            if not in_check(board, 'black') and not is_attacked(board, 0,5, 'white') and not is_attacked(board, 0,6, 'white'):
+                moves.append(((0,4), (0,6), None))
+        if 'q' in state.castling and board[0][4]=='k' and board[0][3]=='.' and board[0][2]=='.' and board[0][1]=='.' and board[0][0]=='r':
+            if not in_check(board, 'black') and not is_attacked(board, 0,3, 'white') and not is_attacked(board, 0,2, 'white'):
+                moves.append(((0,4), (0,2), None))
+    # ✅ تصفية الحركات غير القانونية مع منع أكل الملك
+    legal_moves = []
+    for move in moves:
+        (r1, c1), (r2, c2), promo = move
+        captured_piece = state.board[r2][c2]
+        # ❌ منع أكل الملك مطلقاً
+        if captured_piece.lower() == 'k':
+            continue
+        captured, promoted, new_state = make_move(state, move)
+        if not in_check(new_state.board, player):
+            legal_moves.append(move)
+    return legal_moves
+
+# ==============================
+# 7. تنفيذ الحركة (من engine_v2.py)
+# ==============================
+def make_move(state, move):
+    (r1,c1), (r2,c2), promo = move
+    board = [row[:] for row in state.board]
+    piece = board[r1][c1]
+    captured = board[r2][c2]
+    promoted = None
+    ep_capture = None
+    if piece.lower() == 'p' and c1 != c2 and captured == '.' and state.ep_square == (r2, c2):
+        ep_capture = board[r1][c2]
+        board[r1][c2] = '.'
+    board[r2][c2] = piece
+    board[r1][c1] = '.'
+    if promo:
+        board[r2][c2] = promo
+        promoted = promo
+    new_castling = state.castling
+    if piece == 'K':
+        new_castling = new_castling.replace('K', '').replace('Q', '')
+        if c1 == 4 and c2 == 6:
+            board[7][5] = 'R'
+            board[7][7] = '.'
+        elif c1 == 4 and c2 == 2:
+            board[7][3] = 'R'
+            board[7][0] = '.'
+    elif piece == 'k':
+        new_castling = new_castling.replace('k', '').replace('q', '')
+        if c1 == 4 and c2 == 6:
+            board[0][5] = 'r'
+            board[0][7] = '.'
+        elif c1 == 4 and c2 == 2:
+            board[0][3] = 'r'
+            board[0][0] = '.'
+    if (r1,c1) == (7,7) and piece == 'R': new_castling = new_castling.replace('K', '')
+    if (r1,c1) == (7,0) and piece == 'R': new_castling = new_castling.replace('Q', '')
+    if (r1,c1) == (0,7) and piece == 'r': new_castling = new_castling.replace('k', '')
+    if (r1,c1) == (0,0) and piece == 'r': new_castling = new_castling.replace('q', '')
+    new_ep = None
+    if piece.lower() == 'p' and abs(r2 - r1) == 2:
+        new_ep = (r1 + (r2 - r1)//2, c1)
+    new_turn = 'black' if state.turn == 'white' else 'white'
+    halfmove = state.halfmove + 1
+    fullmove = state.fullmove
+    if captured != '.' or piece.lower() == 'p':
+        halfmove = 0
+    if state.turn == 'black':
+        fullmove += 1
+    new_state = ChessState(board, new_turn, new_castling, new_ep, halfmove, fullmove)
+    return captured or ep_capture, promoted, new_state
+
+# ==============================
+# 8. التقييم (من engine_v2.py)
+# ==============================
+def phase_of_game(board):
+    mg_phase = 0
+    for r in range(8):
+        for c in range(8):
+            p = board[r][c]
+            if p in 'NnBb':
+                mg_phase += 1
+            elif p in 'Rr':
+                mg_phase += 2
+            elif p in 'Qq':
+                mg_phase += 4
+    total = 24
+    phase = min(total, mg_phase)
+    return phase
+
+def king_safety(board, color):
+    king_pos = get_king_position(board, color)
+    if not king_pos:
+        return 0
+    kr, kc = king_pos
+    score = 0
+    dr_dir = -1 if color == 'white' else 1
+    pawn_shield = 0
+    for i, dc in enumerate([-1, 0, 1]):
+        f = kc + dc
+        if 0 <= f < 8:
+            r = kr + dr_dir
+            if 0 <= r < 8 and board[r][f].lower() == 'p' and ((color=='white' and board[r][f].isupper()) or (color=='black' and board[r][f].islower())):
+                pawn_shield += 1
+            elif 0 <= r+dr_dir < 8 and board[r+dr_dir][f].lower() == 'p' and ((color=='white' and board[r+dr_dir][f].isupper()) or (color=='black' and board[r+dr_dir][f].islower())):
+                pawn_shield += 0.5
+    score += pawn_shield * 20
+    open_files = 0
+    for dc in [-1,0,1]:
+        f = kc + dc
+        if 0 <= f < 8:
+            has_own_pawn = False
+            for r in range(8):
+                p = board[r][f]
+                if p.lower() == 'p' and ((color=='white' and p.isupper()) or (color=='black' and p.islower())):
+                    has_own_pawn = True
+                    break
+            if not has_own_pawn:
+                open_files += 1
+    score -= open_files * 15
+    attackers = 0
+    for dr in (-2,-1,0,1,2):
+        for dc in (-2,-1,0,1,2):
+            nr, nc = kr+dr, kc+dc
+            if 0 <= nr < 8 and 0 <= nc < 8:
+                p = board[nr][nc]
+                if p != '.' and ((color=='white' and p.islower()) or (color=='black' and p.isupper())):
+                    dist = max(abs(dr), abs(dc))
+                    if dist <= 1:
+                        attackers += 3
+                    elif dist == 2:
+                        attackers += 1
+    score -= attackers * 10
+    return score if color == 'white' else -score
+
+def evaluate_position(board):
+    mg_phase = phase_of_game(board)
+    phase_ratio = mg_phase / 24
+    score = 0
+    for r in range(8):
+        for c in range(8):
+            p = board[r][c]
+            if p == '.': continue
+            score += PIECE_VALUES[p]
+            piece_type = p.upper()
+            if piece_type in PST:
+                pst_bonus = PST[piece_type][r][c]
+                if p.islower():
+                    pst_bonus = -pst_bonus
+                if piece_type == 'K':
+                    eg_pst = [
+                        [  0, 10, 20, 30, 30, 20, 10,  0],
+                        [ 10, 20, 30, 40, 40, 30, 20, 10],
+                        [ 20, 30, 40, 50, 50, 40, 30, 20],
+                        [ 30, 40, 50, 60, 60, 50, 40, 30],
+                        [ 30, 40, 50, 60, 60, 50, 40, 30],
+                        [ 20, 30, 40, 50, 50, 40, 30, 20],
+                        [ 10, 20, 30, 40, 40, 30, 20, 10],
+                        [  0, 10, 20, 30, 30, 20, 10,  0]
+                    ]
+                    bonus = int(pst_bonus * phase_ratio + eg_pst[r][c] * (1 - phase_ratio))
+                else:
+                    bonus = pst_bonus
+                score += bonus
+    if mg_phase > 8:
+        score += king_safety(board, 'white')
+        score += king_safety(board, 'black')
+    center_squares = [(3,3), (3,4), (4,3), (4,4)]
+    for r,c in center_squares:
+        p = board[r][c]
+        if p.lower() == 'p':
+            if p.isupper():
+                score += 10
+            else:
+                score -= 10
+    return score
+
+# ==============================
+# 9. البحث وMinimax (مبسط للعمل مع GUI)
+# ==============================
+def minimax_alpha_beta(state, depth, alpha, beta, maximizing_player):
+    """نسخة مبسطة من minimax مع alpha-beta pruning"""
+    if depth == 0:
+        return evaluate_position(state.board), None
+    player = 'white' if maximizing_player else 'black'
+    moves = get_all_moves(state, player)
+    if not moves:
+        if in_check(state.board, player):
+            # كش مات
+            return (-100000 if maximizing_player else 100000), None
+        else:
+            # ستال ميت
+            return 0, None
+    if maximizing_player:
+        best_value = -100000
+        best_move = None
+        for move in moves:
+            _, _, new_state = make_move(state, move)
+            value, _ = minimax_alpha_beta(new_state, depth-1, alpha, beta, False)
+            if value > best_value:
+                best_value = value
+                best_move = move
+            alpha = max(alpha, best_value)
+            if beta <= alpha:
+                break  # قطع alpha-beta
+        return best_value, best_move
+    else:
+        best_value = 100000
+        best_move = None
+        for move in moves:
+            _, _, new_state = make_move(state, move)
+            value, _ = minimax_alpha_beta(new_state, depth-1, alpha, beta, True)
+            if value < best_value:
+                best_value = value
+                best_move = move
+            beta = min(beta, best_value)
+            if beta <= alpha:
+                break  # قطع alpha-beta
+        return best_value, best_move
+
+# ==============================
+# 10. الذكاء الاصطناعي (مبسط)
+# ==============================
+def pick_ai_move_advanced(state, difficulty='medium'):
+    """اختيار حركة الذكاء الاصطناعي باستخدام المحرك المتطور"""
+    player = state.turn
+    maximizing = (player == 'white')
+    if difficulty == 'easy':
+        depth = 1
+    elif difficulty == 'medium':
+        depth = 3
+    elif difficulty == 'hard':
+        depth = 4
+    else:
+        depth = 3
+    moves = get_all_moves(state, player)
+    if not moves:
+        return None
+    # اختيار حركة عشوائية للمستوى السهل
+    if difficulty == 'easy':
+        return random.choice(moves)
+    # استخدام minimax للمستويات المتوسطة والصعبة
+    value, move = minimax_alpha_beta(state, depth, -100000, 100000, maximizing)
+    return move
+
+# ==============================
+# 11. GUI (من ملف GUI الأصلي - بدون تغيير)
+# ==============================
+# متغيرات عالمية للـ GUI
+global current_state, game_mode, ai_level, ai_plays_white, selected_square, highlighted_squares, board_canvas, root
+current_state = None
+game_mode = None
+ai_level = 'medium'
+ai_plays_white = False
+selected_square = None
+highlighted_squares = []
+board_canvas = None
+root = None
+
+def create_starting_board_unicode():
+    """إنشاء رقعة الشطرنج برموز Unicode"""
+    return [
+        ['♜','♞','♝','♛','♚','♝','♞','♜'],  # Black back rank
+        ['♟','♟','♟','♟','♟','♟','♟','♟'],  # Black pawns
+        ['.','.','.','.','.','.','.','.'],
+        ['.','.','.','.','.','.','.','.'],
+        ['.','.','.','.','.','.','.','.'],
+        ['.','.','.','.','.','.','.','.'],
+        ['♙','♙','♙','♙','♙','♙','♙','♙'],  # White pawns
+        ['♖','♘','♗','♕','♔','♗','♘','♖'],  # White back rank
+    ]
+
+def convert_position_to_indices(position):
+    if len(position) != 2:
+        return None
+    column_letter = position[0]
+    row_character = position[1]
+    if column_letter not in 'abcdefgh':
+        return None
+    if row_character not in '12345678':
+        return None
+    column_index = ord(column_letter) - ord('a')
+    row_number = int(row_character)
+    row_index = 8 - row_number
+    return (row_index, column_index)
+
+def indices_to_position(row, col):
+    col_letter = chr(ord('a') + col)
+    row_number = 8 - row
+    return f"{col_letter}{row_number}"
+
+def is_white_piece(piece):
+    return piece in '♙♖♘♗♕♔'
+def is_black_piece(piece):
+    return piece in '♟♜♞♝♛♚'
+def is_empty_square(piece):
+    return piece == '.'
+def is_own_piece(piece, is_white_turn):
+    if is_white_turn:
+        return is_white_piece(piece)
+    else:
+        return is_black_piece(piece)
+def is_enemy_piece(piece, is_white_turn):
+    if is_white_turn:
+        return is_black_piece(piece)
+    else:
+        return is_white_piece(piece)
+
+# ==============================
+# 12. التكامل بين المحرك المتطور والـ GUI
+# ==============================
+def get_legal_moves_from_state(state, square):
+    """الحصول على الحركات القانونية من مربع معين"""
+    if not state:
+        return []
+    row, col = square
+    piece = state.board[row][col]
+    if piece == '.':
+        return []
+    player = state.turn
+    is_piece_white = piece.isupper()
+    # تحقق إذا كانت القطعة للاعب الحالي
+    if (player == 'white' and not is_piece_white) or (player == 'black' and is_piece_white):
+        return []
+    all_moves = get_all_moves(state, player)
+    legal_moves = []
+    for move in all_moves:
+        if (move[0][0] == row and move[0][1] == col):
+            legal_moves.append(move[1])
+    return legal_moves
+
+def handle_move_in_gui(state, from_square, to_square):
+    """تنفيذ حركة في الـ GUI"""
+    from_row, from_col = from_square
+    to_row, to_col = to_square
+    # البحث عن الحركة المناسبة مع الترقية
+    promo = None
+    piece = state.board[from_row][from_col]
+    # إذا كان بيدق وصل للصف الأخير، يترقى لملكة
+    if piece.lower() == 'p':
+        if (piece.isupper() and to_row == 0) or (piece.islower() and to_row == 7):
+            promo = 'Q' if piece.isupper() else 'q'
+    move = ((from_row, from_col), (to_row, to_col), promo)
+    # التحقق إذا كانت الحركة قانونية
+    legal_moves = get_all_moves(state, state.turn)
+    if move not in legal_moves:
+        return None, "Invalid move"
+    # تنفيذ الحركة
+    captured, promoted, new_state = make_move(state, move)
+    # تحقق من نهاية اللعبة
+    winner = None
+    game_over = False
+    if in_check(new_state.board, new_state.turn):
+        # تحقق إذا كان كش مات
+        opponent_moves = get_all_moves(new_state, new_state.turn)
+        if not opponent_moves:
+            game_over = True
+            winner = 'black' if new_state.turn == 'white' else 'white'
+    else:
+        # تحقق إذا كان ستال ميت
+        opponent_moves = get_all_moves(new_state, new_state.turn)
+        if not opponent_moves:
+            game_over = True
+            winner = 'draw'
+    return new_state, None
+
+# ==============================
+# 13. واجهة المستخدم الرسومية (GUI) الكاملة
+# ==============================
+def create_main_window():
+    global root
+    root = tk.Tk()
+    root.title("The_Night_of_the_Coronation👑 ")
+    root.geometry("800x600")
+    root.configure(bg=COLOR1)
+    main_frame = tk.Frame(root, bg=COLOR1)
+    main_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+    title_label = tk.Label(main_frame, text="The_Night_of_the_Coronation", 
+                          font=("Times New Roman", 26, "bold"), 
+                          fg=COLOR4, bg=COLOR1)
+    title_label.pack(pady=15)
+    subtitle_label = tk.Label(main_frame, text="", 
+                             font=("Arial", 14, "italic"), 
+                             fg=COLOR3, bg=COLOR1)
+    subtitle_label.pack(pady=5)
+    mode_frame = tk.Frame(main_frame, bg=COLOR1)
+    mode_frame.pack(pady=25)
+    tk.Label(mode_frame, text="Select Game Mode:", 
+             font=("Arial", 15, "bold"), 
+             fg=COLOR3, bg=COLOR1).pack(pady=8)
+    human_vs_human_btn = tk.Button(mode_frame, text="Human vs Human", 
+                                  font=("Arial", 13, "bold"), width=22, height=2,
+                                  command=lambda: start_game("human_vs_human"),
+                                  bg=COLOR2, fg=COLOR5, relief=tk.RAISED,
+                                  activebackground=COLOR3, activeforeground=COLOR1)
+    human_vs_human_btn.pack(pady=8)
+    human_vs_ai_btn = tk.Button(mode_frame, text="Human vs AI", 
+                               font=("Arial", 13, "bold"), width=22, height=2,
+                               command=lambda: show_ai_options(),
+                               bg=COLOR2, fg=COLOR5, relief=tk.RAISED,
+                               activebackground=COLOR3, activeforeground=COLOR1)
+    human_vs_ai_btn.pack(pady=8)
+    status_label = tk.Label(main_frame, 
+                           text="Welcome to👑 The_Night_of_the_Coronation👑 — where strategy meets elegance", 
+                           font=("Arial", 12), fg=COLOR4, bg=COLOR1)
+    status_label.pack(pady=15)
+    root.mainloop()
+
+def show_ai_options():
+    for widget in root.winfo_children():
+        widget.destroy()
+    ai_frame = tk.Frame(root, bg=COLOR1)
+    ai_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=20)
+    home_btn = tk.Button(ai_frame, text="←", font=("Arial", 18, "bold"),
+                         command=create_main_window,
+                         bg=COLOR3, fg=COLOR1, relief=tk.RAISED, width=3,
+                         activebackground=COLOR4, activeforeground=COLOR1)
+    home_btn.place(relx=0.98, rely=0.02, anchor="ne")
+    tk.Label(ai_frame, text="AI Settings", 
+             font=("Times New Roman", 24, "bold"), 
+             fg=COLOR4, bg=COLOR1).pack(pady=12)
+    tk.Label(ai_frame, text="Select AI Level:", 
+             font=("Arial", 14, "bold"), 
+             fg=COLOR3, bg=COLOR1).pack(pady=6)
+    level_var = tk.StringVar(value="medium")
+    levels = [("Easy", "easy"), ("Medium", "medium"), ("Hard", "hard")]
+    for text, value in levels:
+        rb = tk.Radiobutton(ai_frame, text=text, variable=level_var, value=value,
+                           font=("Arial", 13), fg=COLOR3, bg=COLOR1,
+                           selectcolor=COLOR2,
+                           activebackground=COLOR1, activeforeground=COLOR3)
+        rb.pack(pady=3)
+    tk.Label(ai_frame, text="Choose Your Color:", 
+             font=("Arial", 14, "bold"), 
+             fg=COLOR3, bg=COLOR1).pack(pady=6)
+    color_var = tk.StringVar(value="white")
+    colors = [("White (♔♕♖♗♘♙)", "white"), ("Black (♚♛♜♝♞♟)", "black")]
+    for text, value in colors:
+        rb = tk.Radiobutton(ai_frame, text=text, variable=color_var, value=value,
+                           font=("Arial", 13), fg=COLOR3, bg=COLOR1,
+                           selectcolor=COLOR2,
+                           activebackground=COLOR1, activeforeground=COLOR3)
+        rb.pack(pady=3)
+    start_btn = tk.Button(ai_frame, text="Start Game", font=("Arial", 15, "bold"), width=16,
+                         command=lambda: start_game("human_vs_ai", level_var.get(), color_var.get()),
+                         bg=COLOR2, fg=COLOR5, relief=tk.RAISED,
+                         activebackground=COLOR3, activeforeground=COLOR1)
+    start_btn.pack(pady=22)
+    back_btn = tk.Button(ai_frame, text="Back", font=("Arial", 12), width=10,
+                        command=create_main_window,
+                        bg=COLOR3, fg=COLOR1, relief=tk.RAISED,
+                        activebackground=COLOR4, activeforeground=COLOR1)
+    back_btn.pack(pady=5)
+
+def start_game(game_mode_param, ai_level_param=None, player_color=None):
+    global current_state, game_mode, ai_level, ai_plays_white
+    game_mode = game_mode_param
+    if ai_level_param:
+        ai_level = ai_level_param
+    if player_color:
+        ai_plays_white = (player_color == "black")
+    current_state = ChessState()
+    for widget in root.winfo_children():
+        widget.destroy()
+    create_game_window()
+
+def create_game_window():
+    global board_canvas, highlighted_squares, selected_square
+    game_frame = tk.Frame(root, bg=COLOR1)
+    game_frame.pack(fill=tk.BOTH, expand=True, padx=20, pady=15)
+    header_frame = tk.Frame(game_frame, bg=COLOR1)
+    header_frame.pack(fill=tk.X, pady=8)
+    home_btn = tk.Button(header_frame, text="←", font=("Arial", 18, "bold"),
+                         command=create_main_window,
+                         bg=COLOR3, fg=COLOR1, relief=tk.RAISED, width=3,
+                         activebackground=COLOR4, activeforeground=COLOR1)
+    home_btn.pack(side=tk.LEFT, padx=5)
+    title_label = tk.Label(header_frame, text="The_Night_of_the_Coronation", 
+                          font=("Times New Roman", 22, "bold"), 
+                          fg=COLOR4, bg=COLOR1)
+    title_label.pack(side=tk.LEFT, padx=10)
+    turn_var = tk.StringVar(value="White's Turn ♔")
+    turn_label = tk.Label(header_frame, textvariable=turn_var, 
+                         font=("Arial", 15, "bold"), 
+                         fg=COLOR3, bg=COLOR1)
+    turn_label.pack(side=tk.RIGHT, padx=10)
+    board_canvas = tk.Canvas(game_frame, width=520, height=520, bg=COLOR4, highlightthickness=0)
+    board_canvas.pack(pady=12)
+    draw_chess_board()
+    status_frame = tk.Frame(game_frame, bg=COLOR1)
+    status_frame.pack(fill=tk.X, pady=10)
+    status_var = tk.StringVar(value="Game started")
+    status_label = tk.Label(status_frame, textvariable=status_var, 
+                           font=("Arial", 12), fg=COLOR3, bg=COLOR1)
+    status_label.pack(side=tk.LEFT, padx=10)
+    control_frame = tk.Frame(status_frame, bg=COLOR1)
+    control_frame.pack(side=tk.RIGHT)
+    quit_btn = tk.Button(control_frame, text="Quit", font=("Arial", 11, "bold"),
+                        command=quit_game,
+                        bg=COLOR4, fg=COLOR1, relief=tk.RAISED,
+                        activebackground=COLOR5, activeforeground=COLOR1)
+    quit_btn.pack(side=tk.RIGHT, padx=6)
+    reset_btn = tk.Button(control_frame, text="Reset", font=("Arial", 11, "bold"),
+                         command=reset_game,
+                         bg=COLOR3, fg=COLOR1, relief=tk.RAISED,
+                         activebackground=COLOR4, activeforeground=COLOR1)
+    reset_btn.pack(side=tk.RIGHT, padx=6)
+    board_canvas.bind("<Button-1>", lambda event: handle_board_click(event, status_var, turn_var))
+
+def draw_chess_board():
+    board_canvas.delete("all")
+    square_size = 65
+    for row in range(8):
+        for col in range(8):
+            x1 = col * square_size
+            y1 = row * square_size
+            x2 = x1 + square_size
+            y2 = y1 + square_size
+            if (row + col) % 2 == 0:
+                color = COLOR1
+            else:
+                color = COLOR2
+            if selected_square and selected_square == (row, col):
+                color = "#E8B76B"
+            elif (row, col) in highlighted_squares:
+                color = "#D4A259"
+            board_canvas.create_rectangle(x1, y1, x2, y2, 
+                                         fill=color, 
+                                         outline=COLOR3, 
+                                         width=1)
+            # تحويل الرقعة إلى Unicode للعرض
+            unicode_board = convert_to_unicode_board(current_state)
+            piece = unicode_board[row][col]
+            if piece != '.':
+                fill_color = COLOR5 if piece in '♟♜♞♝♛♚' else COLOR4
+                board_canvas.create_text(
+                    x1 + square_size // 2,
+                    y1 + square_size // 2,
+                    text=piece,
+                    font=("Segoe UI Symbol", 30, "bold"),
+                    fill=fill_color,
+                    anchor="center"
+                )
+    coord_font = ("Arial", 11, "bold")
+    for col in range(8):
+        x = col * square_size + square_size // 2
+        y = 8 * square_size + 20
+        board_canvas.create_text(x, y, text=chr(ord('a') + col), 
+                                font=coord_font, fill=COLOR3)
+    for row in range(8):
+        x = 10
+        y = row * square_size + square_size // 2
+        board_canvas.create_text(x, y, text=str(8 - row), 
+                                font=coord_font, fill=COLOR3)
+
+def handle_board_click(event, status_var, turn_var):
+    global selected_square, highlighted_squares, current_state
+    square_size = 65
+    col = event.x // square_size
+    row = event.y // square_size
+    if not (0 <= row < 8 and 0 <= col < 8):
+        return
+    piece_names = {
+        '♙': 'White Pawn', '♖': 'White Rook', '♘': 'White Knight',
+        '♗': 'White Bishop', '♕': 'White Queen', '♔': 'White King',
+        '♟': 'Black Pawn', '♜': 'Black Rook', '♞': 'Black Knight',
+        '♝': 'Black Bishop', '♛': 'Black Queen', '♚': 'Black King'
+    }
+    if selected_square is None:
+        # تحويل الرقعة للعرض
+        unicode_board = convert_to_unicode_board(current_state)
+        piece = unicode_board[row][col]
+        if piece != '.':
+            # تحقق إذا كانت القطعة للاعب الحالي
+            is_piece_white = piece in '♙♖♘♗♕♔'
+            if (current_state.turn == 'white' and is_piece_white) or (current_state.turn == 'black' and not is_piece_white):
+                selected_square = (row, col)
+                highlighted_squares = get_legal_moves_from_state(current_state, (row, col))
+                draw_chess_board()
+                status_var.set(f"Selected {piece_names.get(piece, 'Piece')} at {indices_to_position(row, col)}")
+            else:
+                status_var.set("Not your turn to move")
+        else:
+            status_var.set("No valid piece selected")
+    else:
+        from_row, from_col = selected_square
+        to_row, to_col = row, col
+        # تنفيذ الحركة
+        new_state, error = handle_move_in_gui(current_state, (from_row, from_col), (to_row, to_col))
+        if error:
+            status_var.set(f"Invalid move: {error}")
+            if from_row == to_row and from_col == to_col:
+                selected_square = None
+                highlighted_squares = []
+                status_var.set("Selection cleared")
+            draw_chess_board()
+            return
+        current_state = new_state
+        # تحقق من نهاية اللعبة
+        player_in_check = in_check(current_state.board, current_state.turn)
+        moves = get_all_moves(current_state, current_state.turn)
+        if not moves:
+            if player_in_check:
+                winner = 'black' if current_state.turn == 'white' else 'white'
+                status_var.set(f"Checkmate! {winner.capitalize()} wins!")
+                messagebox.showinfo("🏆 Game Over", f"Checkmate! {winner.capitalize()} wins!")
+            else:
+                status_var.set("Stalemate! The game is a draw.")
+                messagebox.showinfo("⚖ Game Over", "Stalemate! The game is a draw.")
+            return
+        if player_in_check:
+            status_var.set(f"Check! {current_state.turn.capitalize()} is in check!")
+            turn_var.set(f"{current_state.turn.capitalize()}'s Turn {'♔' if current_state.turn == 'white' else '♚'} — CHECK!")
+        else:
+            status_var.set(f"Move made: {indices_to_position(from_row, from_col)} to {indices_to_position(to_row, to_col)}")
+        selected_square = None
+        highlighted_squares = []
+        turn_var.set(f"{current_state.turn.capitalize()}'s Turn {'♔' if current_state.turn == 'white' else '♚'}")
+        draw_chess_board()
+        # إذا كان وضع اللعب ضد الذكاء الاصطناعي، دع الذكاء الاصطناعي يلعب
+        if game_mode == "human_vs_ai" and ((current_state.turn == 'white' and ai_plays_white) or (current_state.turn == 'black' and not ai_plays_white)):
+            root.after(800, ai_make_move, status_var, turn_var)
+
+def ai_make_move(status_var, turn_var):
+    global current_state
+    if game_mode != "human_vs_ai":
+        return
+    if not ((current_state.turn == 'white' and ai_plays_white) or (current_state.turn == 'black' and not ai_plays_white)):
+        return
+    status_var.set("🤖 AI is thinking...")
+    root.update()
+    ai_move = pick_ai_move_advanced(current_state, ai_level)
+    if ai_move is None:
+        status_var.set("AI has no legal moves. Game over.")
+        return
+    from_row, from_col = ai_move[0]
+    to_row, to_col = ai_move[1]
+    promo = ai_move[2]
+    captured, promoted, new_state = make_move(current_state, ai_move)
+    current_state = new_state
+    # تحقق من نهاية اللعبة
+    player_in_check = in_check(current_state.board, current_state.turn)
+    moves = get_all_moves(current_state, current_state.turn)
+    if not moves:
+        if player_in_check:
+            winner = 'black' if current_state.turn == 'white' else 'white'
+            status_var.set(f"Checkmate! {winner.capitalize()} wins!")
+            messagebox.showinfo("🏆 Game Over", f"Checkmate! {winner.capitalize()} wins!")
+        else:
+            status_var.set("Stalemate! The game is a draw.")
+            messagebox.showinfo("⚖ Game Over", "Stalemate! The game is a draw.")
+        return
+    if player_in_check:
+        status_var.set(f"Check! {current_state.turn.capitalize()} is in check!")
+        turn_var.set(f"{current_state.turn.capitalize()}'s Turn {'♔' if current_state.turn == 'white' else '♚'} — CHECK!")
+    else:
+        status_var.set(f"AI moved: {indices_to_position(from_row, from_col)} to {indices_to_position(to_row, to_col)}")
+    turn_var.set(f"{current_state.turn.capitalize()}'s Turn {'♔' if current_state.turn == 'white' else '♚'}")
+    draw_chess_board()
+
+def reset_game():
+    global current_state, selected_square, highlighted_squares
+    current_state = ChessState()
+    selected_square = None
+    highlighted_squares = []
+    draw_chess_board()
+
+def quit_game():
+    if messagebox.askyesno("🚪 Quit The_Night_of_the_Coronation", "Are you sure you want to leave the court?"):
+        root.quit()
+        root.destroy()
+
+# ==============================
+# 14. تشغيل البرنامج
+# ==============================
+if __name__ == "__main__":
+    create_main_window()
